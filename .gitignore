@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Compiled class file
 *.class
 
@@ -22,3 +23,25 @@
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+=======
+# Secrets & local env
+.env
+*.local
+
+# Java / Maven
+target/
+backend/target/
+simulator/target/
+*.class
+*.log
+.DS_Store
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# IDE
+.idea/
+*.iml
+>>>>>>> 86ec975 (feat(phase-3a): align JPA entities and DTOs with ops_platform schema)
