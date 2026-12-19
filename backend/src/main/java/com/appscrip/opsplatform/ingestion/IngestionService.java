@@ -2,6 +2,7 @@ package com.appscrip.opsplatform.ingestion;
 
 import com.appscrip.opsplatform.device.Device;
 import com.appscrip.opsplatform.device.DeviceRepository;
+import com.appscrip.opsplatform.rule.RuleEvaluationService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
@@ -16,15 +17,18 @@ public class IngestionService {
     private final EventRepository eventRepository;
     private final DeviceRepository deviceRepository;
     private final ObjectMapper objectMapper;
+    private final RuleEvaluationService ruleEvaluationService;
 
     public IngestionService(
         EventRepository eventRepository,
         DeviceRepository deviceRepository,
-        ObjectMapper objectMapper
+        ObjectMapper objectMapper,
+        RuleEvaluationService ruleEvaluationService
     ) {
         this.eventRepository = eventRepository;
         this.deviceRepository = deviceRepository;
         this.objectMapper = objectMapper;
+        this.ruleEvaluationService = ruleEvaluationService;
     }
 
     public record IngestRequest(
@@ -65,13 +69,18 @@ public class IngestionService {
         }
         record.setOccurredAt(eventTime);
 
+        EventRecord saved;
         try {
-            EventRecord saved = eventRepository.saveAndFlush(record);
-            return new IngestResponse(saved.getId(), saved.getEventId(), false);
+            saved = eventRepository.saveAndFlush(record);
         } catch (DataIntegrityViolationException race) {
             EventRecord winner = eventRepository.findByDeviceIdAndEventId(device.getId(), req.idempotencyKey())
                 .orElseThrow(() -> race);
             return new IngestResponse(winner.getId(), winner.getEventId(), true);
         }
+
+        ruleEvaluationService.evaluateForEvent(saved);
+        saved.setProcessingStatus("PROCESSED");
+        eventRepository.save(saved);
+        return new IngestResponse(saved.getId(), saved.getEventId(), false);
     }
 }
