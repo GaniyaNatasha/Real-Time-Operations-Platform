@@ -18,6 +18,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -60,6 +62,10 @@ public class OpsPlatformController {
         public String severity = "WARNING";
         public Integer cooldownSeconds = 300;
         public boolean enabled = true;
+    }
+
+    public static class ToggleRuleRequest {
+        @NotNull public Boolean enabled;
     }
 
     public static class IngestEventRequest {
@@ -107,6 +113,20 @@ public class OpsPlatformController {
     @GetMapping("/rules")
     public List<Rule> listRules() {
         return ruleRepository.findAll();
+    }
+
+    @PatchMapping("/rules/{id}/enabled")
+    public ResponseEntity<?> toggleRuleEnabled(
+        @PathVariable("id") Long id,
+        @Valid @RequestBody ToggleRuleRequest req
+    ) {
+        return ruleRepository.findById(id)
+            .<ResponseEntity<?>>map(rule -> {
+                rule.setEnabled(req.enabled);
+                return ResponseEntity.ok(ruleRepository.save(rule));
+            })
+            .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", "Rule not found: " + id)));
     }
 
     @GetMapping("/events")
