@@ -7,18 +7,25 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @Configuration
 public class CorsConfig implements WebMvcConfigurer {
 
-    @Override
-    public void addCorsMappings(CorsRegistry registry) {
-        registry.addMapping("/api/**")
-                .allowedOrigins("http://localhost:5173", "http://127.0.0.1:5173")
-                .allowedMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-                .allowedHeaders("*")
-                .exposedHeaders("X-Request-Id")
-                .maxAge(3600);
+@Override
+public void addCorsMappings(CorsRegistry registry) {
+    String[] origins = {
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174"
+    };
 
-        registry.addMapping("/actuator/health")
-                .allowedOrigins("http://localhost:5173", "http://127.0.0.1:5173")
-                .allowedMethods("GET", "OPTIONS")
-                .exposedHeaders("X-Request-Id");
-    }
+    registry.addMapping("/api/**")
+            .allowedOrigins(origins)
+            .allowedMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
+            .allowedHeaders("*")
+            .exposedHeaders("X-Request-Id")
+            .maxAge(3600);
+
+    registry.addMapping("/actuator/**")
+            .allowedOrigins(origins)
+            .allowedMethods("GET", "OPTIONS")
+            .exposedHeaders("X-Request-Id");
+}
 }
