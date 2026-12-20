@@ -7,6 +7,11 @@ RUN mvn -B -DskipTests package
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-COPY --from=build /app/target/*.jar app.jar
+COPY --from=build /app/target/*.jar /tmp/
+RUN set -eux; \
+    JAR=$(ls /tmp/*.jar | grep -v '/original-' | head -n 1); \
+    test -n "$JAR"; \
+    mv "$JAR" /app/app.jar; \
+    rm -f /tmp/*.jar
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]
