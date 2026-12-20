@@ -1,4 +1,5 @@
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
+export const API_BASE_URL = BASE_URL;
 
 function makeRequestId() {
   return `ui-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -54,13 +55,26 @@ export const opsApi = {
   health: (requestId) => request("/actuator/health", { method: "GET", requestId }),
   listDevices: () => request("/api/v1/devices"),
   listRules: () => request("/api/v1/rules"),
-  listEvents: () => request("/api/v1/events"),
+  listEvents: () => request("/api/v1/events?limit=200"),
+  listOutbox: () => request("/api/v1/outbox"),
+  retryOutbox: (id) => request(`/api/v1/outbox/${id}/retry`, { method: "POST" }),
+  listEvaluations: ({ deviceId, ruleId, limit = 100 } = {}) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (deviceId != null) q.set("deviceId", String(deviceId));
+    if (ruleId != null) q.set("ruleId", String(ruleId));
+    return request(`/api/v1/rule-evaluations?${q.toString()}`);
+  },
   listIncidents: () => request("/api/v1/incidents"),
   ingestEvent: (payload, requestId) =>
     request("/api/v1/events", {
       method: "POST",
       body: JSON.stringify(payload),
       requestId,
+    }),
+  createRule: (payload) =>
+    request("/api/v1/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   ackIncident: (id) => request(`/api/v1/incidents/${id}/ack`, { method: "POST" }),
   resolveIncident: (id) =>

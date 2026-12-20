@@ -7,6 +7,8 @@
   <name>Ops Platform Backend</name>
   <properties>
     <java.version>21</java.version>
+    <!-- keep parameter names so Spring can bind @RequestParam/@PathVariable without explicit names -->
+    <maven.compiler.parameters>true</maven.compiler.parameters>
     <spring-boot.version>3.4.1</spring-boot.version>
     <java.version xmlns="">21</java.version>
     <maven.compiler.release xmlns="">21</maven.compiler.release>

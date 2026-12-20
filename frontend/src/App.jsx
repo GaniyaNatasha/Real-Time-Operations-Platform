@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -10,20 +10,42 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { asList, opsApi } from "./api/opsApi";
+import { API_BASE_URL, asList, opsApi } from "./api/opsApi";
 import TelemetryChart from "./components/TelemetryChart";
 
 const STATUS_TABS = ["ALL", "OPEN", "ACKNOWLEDGED", "RESOLVED"];
 
+function describeRule(r) {
+  switch (String(r.ruleType || "").toUpperCase()) {
+    case "STALE_DEVICE":
+      return `silent ≥ ${r.windowSeconds ?? "-"}s`;
+    case "EVENT_TYPE":
+      return `event = ${r.targetEventType ?? "-"}`;
+    default:
+      return `> ${r.thresholdValue ?? r.threshold ?? "-"}${r.targetEventType ? ` (${r.targetEventType})` : ""}`;
+  }
+}
+
 function badgeStyle(status) {
   switch (status) {
     case "OPEN":
+    case "OFFLINE":
+    case "DOWN":
+    case "FAILED":
+    case "INCIDENT_OPENED":
+    case "RECONNECTING":
       return { color: "#fca5a5", borderColor: "rgba(239,68,68,0.45)", background: "rgba(239,68,68,0.12)" };
     case "ACKNOWLEDGED":
+    case "PENDING":
+    case "COOLDOWN_SUPPRESSED":
+    case "INCIDENT_UPDATED":
+    case "SKIPPED":
       return { color: "#fcd34d", borderColor: "rgba(245,158,11,0.45)", background: "rgba(245,158,11,0.12)" };
     case "RESOLVED":
     case "UP":
     case "ONLINE":
+    case "SENT":
+    case "LIVE":
       return { color: "#6ee7b7", borderColor: "rgba(16,185,129,0.45)", background: "rgba(16,185,129,0.12)" };
     default:
       return { color: "#7dd3fc", borderColor: "rgba(56,189,248,0.35)", background: "rgba(56,189,248,0.1)" };
@@ -48,6 +70,10 @@ export default function App() {
   const [rules, setRules] = useState([]);
   const [devices, setDevices] = useState([]);
   const [events, setEvents] = useState([]);
+  const [outbox, setOutbox] = useState({ counts: {}, tasks: [] });
+  const [evaluations, setEvaluations] = useState([]);
+  const [live, setLive] = useState("CONNECTING");
+  const refreshTimerRef = useRef(null);
   const [auditLog, setAuditLog] = useState([]);
   const [latencies, setLatencies] = useState([]);
   const [banner, setBanner] = useState(null);
@@ -58,6 +84,16 @@ export default function App() {
     deviceCode: "DEV-01",
     metricName: "TEMPERATURE",
     metricValue: "96.0",
+  });
+
+  const [ruleForm, setRuleForm] = useState({
+    name: "",
+    ruleType: "THRESHOLD",
+    thresholdValue: "80",
+    targetEventType: "",
+    windowSeconds: "300",
+    severity: "WARNING",
+    cooldownSeconds: "300",
   });
 
   const pushAudit = useCallback((label, status, requestId, detail) => {
@@ -78,12 +114,14 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setBusy(true);
     try {
-      const [h, inc, r, dev, ev] = await Promise.allSettled([
+      const [h, inc, r, dev, ev, ob, evals] = await Promise.allSettled([
         opsApi.health(),
         opsApi.listIncidents(),
         opsApi.listRules(),
         opsApi.listDevices(),
         opsApi.listEvents(),
+        opsApi.listOutbox(),
+        opsApi.listEvaluations({ limit: 100 }),
       ]);
 
       const samples = [];
@@ -113,6 +151,13 @@ export default function App() {
         setEvents(asList(ev.value.data));
       }
 
+      if (ob.status === "fulfilled" && ob.value.data) {
+        setOutbox({ counts: ob.value.data.counts || {}, tasks: asList(ob.value.data.tasks) });
+      }
+      if (evals.status === "fulfilled") {
+        setEvaluations(asList(evals.value.data));
+      }
+
       if (apiReachable) {
         setLastSyncedAt(new Date().toLocaleTimeString());
         setBanner((prev) => (prev?.type === "outage" ? { type: "ok", text: "Connection restored; live telemetry resumed." } : prev));
@@ -134,6 +179,38 @@ export default function App() {
     refreshAll();
   }, [refreshAll]);
 
+  // Live push (Server-Sent Events). The server only sends a "something changed" hint; we then
+  // re-fetch through the normal REST calls. Hints are debounced so a burst causes one refresh.
+  // EventSource reconnects by itself; every (re)connect triggers a full resync, so anything that
+  // happened while the connection was down is picked up. Polling stays on as a safety net.
+  useEffect(() => {
+    if (typeof EventSource === "undefined") {
+      setLive("UNSUPPORTED");
+      return undefined;
+    }
+    const scheduleRefresh = () => {
+      if (refreshTimerRef.current) return;
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        refreshAll();
+      }, 300);
+    };
+    const es = new EventSource(`${API_BASE_URL}/api/v1/stream`);
+    es.onopen = () => {
+      setLive("LIVE");
+      scheduleRefresh();
+    };
+    es.addEventListener("ops", scheduleRefresh);
+    es.onerror = () => setLive("RECONNECTING");
+    return () => {
+      es.close();
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, [refreshAll]);
+
   useEffect(() => {
     if (!pollMs) return;
     const timer = setInterval(refreshAll, pollMs);
@@ -144,6 +221,14 @@ export default function App() {
     if (statusFilter === "ALL") return incidents;
     return incidents.filter((item) => item.status === statusFilter);
   }, [incidents, statusFilter]);
+
+  const incidentWhy = useMemo(() => {
+    const inc = incidents.find((item) => item.id === selectedIncidentId);
+    if (!inc) return [];
+    return evaluations
+      .filter((e) => e.ruleId === inc.ruleId && e.deviceId === inc.deviceId)
+      .slice(0, 6);
+  }, [incidents, evaluations, selectedIncidentId]);
 
   const selectedIncident = useMemo(
     () => incidents.find((item) => item.id === selectedIncidentId) || null,
@@ -158,9 +243,13 @@ export default function App() {
   const kpis = useMemo(() => {
     const active = incidents.filter((i) => i.status !== "RESOLVED").length;
     const enabledRules = rules.filter((r) => r.enabled).length;
-    const replays = auditLog.filter((a) => a.label.includes("REPLAY")).length;
-    const dedupHits = auditLog.filter((a) => a.detail.includes('"deduplicated":true') || (a.status === 200 && a.label.includes("REPLAY"))).length;
-    const hitRate = replays ? `${Math.round((dedupHits / replays) * 100)}%` : "0%";
+    // Dedup rate = of all explicit "Replay Same Key" requests, how many were
+    // recognised by the backend as duplicates. Always between 0% and 100%.
+    const replayEntries = auditLog.filter((a) => a.label.includes("REPLAY"));
+    const dedupHits = replayEntries.filter((a) => a.detail.includes('"deduplicated":true')).length;
+    const hitRate = replayEntries.length
+      ? `${Math.round((dedupHits / replayEntries.length) * 100)}%`
+      : "n/a";
     const avgMs = latencies.length
       ? `${Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)} ms`
       : "-";
@@ -187,7 +276,9 @@ const key = replaySameKey
       idempotencyKey: key,
       deviceCode: simForm.deviceCode.trim(),
       metricName: simForm.metricName.trim(),
-      metricValue: Number(simForm.metricValue),
+      ...(String(simForm.metricValue).trim() !== ""
+        ? { metricValue: Number(simForm.metricValue) }
+        : {}),
       occurredAt: new Date().toISOString(),
     };
 
@@ -223,6 +314,45 @@ const key = replaySameKey
     }
   }
 
+  async function handleCreateRule(e) {
+    e.preventDefault();
+    const payload = {
+      name: ruleForm.name.trim(),
+      ruleType: ruleForm.ruleType,
+      severity: ruleForm.severity,
+      cooldownSeconds: Number(ruleForm.cooldownSeconds),
+      enabled: true,
+    };
+    if (ruleForm.ruleType === "THRESHOLD") {
+      payload.thresholdValue = Number(ruleForm.thresholdValue);
+      if (ruleForm.targetEventType.trim()) payload.targetEventType = ruleForm.targetEventType.trim();
+    } else if (ruleForm.ruleType === "EVENT_TYPE") {
+      payload.targetEventType = ruleForm.targetEventType.trim();
+    } else {
+      payload.windowSeconds = Number(ruleForm.windowSeconds);
+    }
+    try {
+      const res = await opsApi.createRule(payload);
+      pushAudit("POST /rules", res.status, res.requestId, payload);
+      setBanner({ type: "ok", text: `Rule "${payload.name}" created (X-Request-Id=${res.requestId})` });
+      setRuleForm((prev) => ({ ...prev, name: "" }));
+      await refreshAll();
+    } catch (err) {
+      pushAudit("POST /rules", err.status || "ERR", err.requestId, err.message);
+      setBanner({ type: "error", text: `Rule not created: ${err.message}` });
+    }
+  }
+
+  async function handleRetryOutbox(taskId) {
+    try {
+      const res = await opsApi.retryOutbox(taskId);
+      pushAudit(`POST /outbox/${taskId}/retry`, res.status, res.requestId, res.data);
+      await refreshAll();
+    } catch (err) {
+      setBanner({ type: "error", text: `Retry failed: ${err.message}` });
+    }
+  }
+
   async function handleToggleRule(rule) {
     const nextEnabled = !rule.enabled;
     try {
@@ -243,6 +373,9 @@ const key = replaySameKey
           <strong>Live Operations Dashboard</strong>
           <span className="badge" style={badgeStyle(health)}>
             API: {health}
+          </span>
+          <span className="badge" style={badgeStyle(live)} title="Server-Sent Events connection">
+            Live: {live}
           </span>
           <span className="badge mono">X-Request-Id: {lastRequestId}</span>
           {lastSyncedAt && (
@@ -426,6 +559,16 @@ const key = replaySameKey
                   {triggeredEvent.temperatureC ?? "-"}°C, status={triggeredEvent.processingStatus})
                 </div>
               )}
+              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>Why this incident exists</div>
+              {incidentWhy.length === 0 && (
+                <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>No recorded evaluations.</div>
+              )}
+              {incidentWhy.map((e) => (
+                <div key={e.id} className="mono" style={{ fontSize: 12 }}>
+                  <span className="badge" style={badgeStyle(e.outcome)}>{e.outcome}</span>{" "}
+                  {formatTs(e.evaluatedAt)}: {e.reason}
+                </div>
+              ))}
             </div>
           )}
         </section>
@@ -453,17 +596,25 @@ const key = replaySameKey
                 />
               </label>
               <label style={{ fontSize: 12, color: "var(--muted)" }}>
-                Metric Value
+                Metric Value (optional)
                 <input
                   className="mono"
                   type="number"
                   step="0.1"
                   value={simForm.metricValue}
                   onChange={(e) => setSimForm({ ...simForm, metricValue: e.target.value })}
-                  required
                 />
               </label>
             </div>
+            <label style={{ fontSize: 12, color: "var(--muted)" }}>
+              Metric / Event Type
+              <input
+                className="mono"
+                value={simForm.metricName}
+                onChange={(e) => setSimForm({ ...simForm, metricName: e.target.value })}
+                required
+              />
+            </label>
             <div className="row">
               <button type="submit" className="primary">
                 Send Event
@@ -522,7 +673,7 @@ const key = replaySameKey
               <thead>
                 <tr>
                   <th>Rule</th>
-                  <th>Threshold</th>
+                  <th>Condition</th>
                   <th>State</th>
                 </tr>
               </thead>
@@ -530,7 +681,7 @@ const key = replaySameKey
                 {rules.map((r) => (
                   <tr key={r.id}>
                     <td><div>{r.name || `Rule #${r.id}`}</div><div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>#{r.id} · {r.metricName || r.ruleType || "THRESHOLD"}</div></td>
-                    <td className="mono">{r.thresholdValue ?? r.threshold ?? "-"}</td>
+                    <td className="mono">{describeRule(r)}</td>
                     <td>
                       <button onClick={() => handleToggleRule(r)}>
                         {r.enabled ? "Enabled" : "Disabled"}
@@ -540,15 +691,156 @@ const key = replaySameKey
                 ))}
               </tbody>
             </table>
+
+            <form onSubmit={handleCreateRule} style={{ display: "grid", gap: 8, marginTop: 14 }}>
+              <strong style={{ fontSize: 13 }}>New rule</strong>
+              <input
+                placeholder="Rule name"
+                value={ruleForm.name}
+                onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })}
+                required
+              />
+              <select
+                value={ruleForm.ruleType}
+                onChange={(e) => setRuleForm({ ...ruleForm, ruleType: e.target.value })}
+              >
+                <option value="THRESHOLD">Threshold: value above limit</option>
+                <option value="EVENT_TYPE">Event type: device reports X</option>
+                <option value="STALE_DEVICE">Stale device: no report for N seconds</option>
+              </select>
+              {ruleForm.ruleType === "THRESHOLD" && (
+                <input
+                  className="mono"
+                  type="number"
+                  step="any"
+                  placeholder="Threshold (e.g. 80)"
+                  value={ruleForm.thresholdValue}
+                  onChange={(e) => setRuleForm({ ...ruleForm, thresholdValue: e.target.value })}
+                  required
+                />
+              )}
+              {ruleForm.ruleType === "EVENT_TYPE" && (
+                <input
+                  className="mono"
+                  placeholder="Event type (e.g. DOOR_OPEN)"
+                  value={ruleForm.targetEventType}
+                  onChange={(e) => setRuleForm({ ...ruleForm, targetEventType: e.target.value })}
+                  required
+                />
+              )}
+              {ruleForm.ruleType === "STALE_DEVICE" && (
+                <input
+                  className="mono"
+                  type="number"
+                  min="1"
+                  placeholder="Max silence in seconds (e.g. 300)"
+                  value={ruleForm.windowSeconds}
+                  onChange={(e) => setRuleForm({ ...ruleForm, windowSeconds: e.target.value })}
+                  required
+                />
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <select
+                  value={ruleForm.severity}
+                  onChange={(e) => setRuleForm({ ...ruleForm, severity: e.target.value })}
+                >
+                  <option value="INFO">INFO</option>
+                  <option value="WARNING">WARNING</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                </select>
+                <input
+                  className="mono"
+                  type="number"
+                  min="0"
+                  title="Cooldown seconds"
+                  placeholder="Cooldown (s)"
+                  value={ruleForm.cooldownSeconds}
+                  onChange={(e) => setRuleForm({ ...ruleForm, cooldownSeconds: e.target.value })}
+                  required
+                />
+              </div>
+              <button type="submit" className="primary">Create rule</button>
+            </form>
+          </section>
+
+          <section className="card">
+            <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+              <strong>Notifications</strong>
+              <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
+                sent {outbox.counts?.SENT ?? 0} · pending {outbox.counts?.PENDING ?? 0} · failed {outbox.counts?.FAILED ?? 0}
+              </span>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Incident</th>
+                  <th>Status</th>
+                  <th>Tries</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {outbox.tasks.slice(0, 8).map((t) => (
+                  <tr key={t.id} title={t.lastError || ""}>
+                    <td className="mono">#{t.incidentId}</td>
+                    <td><span className="badge" style={badgeStyle(t.status)}>{t.status}</span></td>
+                    <td className="mono">{t.attempts}</td>
+                    <td>
+                      {t.status === "FAILED" && <button onClick={() => handleRetryOutbox(t.id)}>Retry</button>}
+                      {t.status === "PENDING" && t.attempts > 0 && (
+                        <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>retrying {formatTs(t.nextRetryAt)}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {outbox.tasks.length === 0 && (
+                  <tr><td colSpan={4} className="mono" style={{ color: "var(--muted)" }}>No notifications yet.</td></tr>
+                )}
+              </tbody>
+            </table>
           </section>
         </aside>
       </main>
 
       <section className="card">
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+          <strong>Rule Evaluation Log: why incidents were (or weren't) created</strong>
+          <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>latest {Math.min(evaluations.length, 15)}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Rule</th>
+              <th>Device</th>
+              <th>Event</th>
+              <th>Outcome</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {evaluations.slice(0, 15).map((e) => (
+              <tr key={e.id}>
+                <td className="mono">{formatTs(e.evaluatedAt)}</td>
+                <td>{e.ruleName}</td>
+                <td className="mono">{e.deviceCode}</td>
+                <td className="mono">{e.eventKey || "-"}</td>
+                <td><span className="badge" style={badgeStyle(e.outcome)}>{e.outcome}</span></td>
+                <td className="mono" style={{ fontSize: 12 }}>{e.reason}</td>
+              </tr>
+            ))}
+            {evaluations.length === 0 && (
+              <tr><td colSpan={6} className="mono" style={{ color: "var(--muted)" }}>No evaluations recorded yet.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="card">
+        <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
           <strong>Correlation & Replay Audit Log</strong>
           <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
-            Devices: {devices.length} · Events: {events.length}
+            Devices: {devices.length} · Events (latest): {events.length}
           </span>
         </div>
         <table>
