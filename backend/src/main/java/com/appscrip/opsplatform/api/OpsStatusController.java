@@ -1,7 +1,11 @@
 package com.appscrip.opsplatform.api;
 
+import com.appscrip.opsplatform.ingestion.EventProcessor;
+import com.appscrip.opsplatform.ingestion.EventRepository;
+import com.appscrip.opsplatform.ingestion.IngestionGate;
 import com.appscrip.opsplatform.notification.OutboxService;
 import com.appscrip.opsplatform.realtime.LiveIncidentBroadcaster;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -24,15 +28,45 @@ public class OpsStatusController {
     private final LiveIncidentBroadcaster broadcaster;
     private final OperationsQueryService queryService;
     private final OutboxService outboxService;
+    private final IngestionGate ingestionGate;
+    private final EventRepository eventRepository;
 
     public OpsStatusController(
         LiveIncidentBroadcaster broadcaster,
         OperationsQueryService queryService,
-        OutboxService outboxService
+        OutboxService outboxService,
+        IngestionGate ingestionGate,
+        EventRepository eventRepository
     ) {
         this.broadcaster = broadcaster;
         this.queryService = queryService;
         this.outboxService = outboxService;
+        this.ingestionGate = ingestionGate;
+        this.eventRepository = eventRepository;
+    }
+
+    /**
+     * Operational counters in one place: ingestion load / backpressure, event processing health,
+     * and live-stream subscribers. Handy for debugging and as a starting point for metrics.
+     */
+    @GetMapping("/ops/stats")
+    public Map<String, Object> stats() {
+        Map<String, Object> ingest = new LinkedHashMap<>();
+        ingest.put("maxConcurrent", ingestionGate.maxConcurrent());
+        ingest.put("inFlight", ingestionGate.inFlight());
+        ingest.put("admittedTotal", ingestionGate.admittedTotal());
+        ingest.put("rejectedTotal429", ingestionGate.rejectedTotal());
+
+        Map<String, Object> processing = new LinkedHashMap<>();
+        processing.put("PENDING", eventRepository.countByProcessingStatus(EventProcessor.STATUS_PENDING));
+        processing.put("PROCESSED", eventRepository.countByProcessingStatus(EventProcessor.STATUS_PROCESSED));
+        processing.put("FAILED", eventRepository.countByProcessingStatus(EventProcessor.STATUS_FAILED));
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ingest", ingest);
+        body.put("eventProcessing", processing);
+        body.put("streamSubscribers", broadcaster.activeSubscribers());
+        return body;
     }
 
     /** Server-Sent Events. Each message is a "something changed" hint; clients re-fetch via REST. */

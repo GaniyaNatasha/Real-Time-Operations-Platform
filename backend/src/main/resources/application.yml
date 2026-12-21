@@ -3,9 +3,9 @@ server:
 
 spring:
   datasource:
-    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:ops_platform}?sslMode=${DB_SSL_MODE:DISABLED}&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:ops_platform}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
     username: ${DB_USER:ops_user}
-    password: ${DB_PASSWORD:}
+    password: ${DB_PASSWORD:ProjectName@2026#Db}
     driver-class-name: com.mysql.cj.jdbc.Driver
   jpa:
     hibernate:
@@ -48,3 +48,16 @@ ops:
       critical: ${NOTIFY_CRITICAL:oncall-lead}
       warning: ${NOTIFY_WARNING:ops-team}
       info: ${NOTIFY_INFO:ops-inbox}
+  ingest:
+    # Max events stored concurrently; excess requests get HTTP 429 + Retry-After. Keep below the DB pool size (10).
+    max-concurrent: ${INGEST_MAX_CONCURRENT:8}
+    queue-timeout-ms: ${INGEST_QUEUE_TIMEOUT_MS:300}
+  reprocess:
+    # Recovers events stored but not evaluated (evaluation failed, or the process restarted mid-way)
+    interval-ms: ${REPROCESS_INTERVAL_MS:30000}
+    initial-delay-ms: 20000
+    min-age-seconds: ${REPROCESS_MIN_AGE_SECONDS:30}
+    max-age-seconds: 3600
+  fault:
+    # Testing only: set to a device code to make rule evaluation fail for it (demonstrates FAILED + recovery)
+    fail-evaluation-for-device: ${FAULT_FAIL_EVALUATION_FOR_DEVICE:}

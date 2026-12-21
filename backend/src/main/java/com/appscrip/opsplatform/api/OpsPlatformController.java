@@ -4,6 +4,7 @@ import com.appscrip.opsplatform.device.Device;
 import com.appscrip.opsplatform.device.DeviceRepository;
 import com.appscrip.opsplatform.ingestion.EventRecord;
 import com.appscrip.opsplatform.ingestion.EventRepository;
+import com.appscrip.opsplatform.ingestion.IngestionGate;
 import com.appscrip.opsplatform.ingestion.IngestionService;
 import com.appscrip.opsplatform.rule.Rule;
 import com.appscrip.opsplatform.rule.RuleType;
@@ -39,17 +40,20 @@ public class OpsPlatformController {
     private final RuleRepository ruleRepository;
     private final EventRepository eventRepository;
     private final IngestionService ingestionService;
+    private final IngestionGate ingestionGate;
 
     public OpsPlatformController(
         DeviceRepository deviceRepository,
         RuleRepository ruleRepository,
         EventRepository eventRepository,
-        IngestionService ingestionService
+        IngestionService ingestionService,
+        IngestionGate ingestionGate
     ) {
         this.deviceRepository = deviceRepository;
         this.ruleRepository = ruleRepository;
         this.eventRepository = eventRepository;
         this.ingestionService = ingestionService;
+        this.ingestionGate = ingestionGate;
     }
 
     public static class CreateDeviceRequest {
@@ -177,15 +181,31 @@ public class OpsPlatformController {
 
     @PostMapping("/events")
     public ResponseEntity<Map<String, Object>> ingestEvent(@Valid @RequestBody IngestEventRequest req) {
-        IngestionService.IngestResponse res = ingestionService.ingest(
-            new IngestionService.IngestRequest(
-                req.idempotencyKey,
-                req.deviceCode,
-                req.metricName,
-                req.metricValue,
-                req.occurredAt
-            )
-        );
+        // Backpressure: when ingestion is at capacity, tell the device to back off and retry
+        // later with the SAME idempotencyKey. Nothing is lost; the event stays in its buffer.
+        if (!ingestionGate.tryEnter()) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", "2")
+                .body(Map.<String, Object>of(
+                    "error", "OVERLOADED",
+                    "message", "Ingestion is at capacity. Retry later with the same idempotencyKey.",
+                    "retryAfterSeconds", 2
+                ));
+        }
+        IngestionService.IngestResponse res;
+        try {
+            res = ingestionService.ingest(
+                new IngestionService.IngestRequest(
+                    req.idempotencyKey,
+                    req.deviceCode,
+                    req.metricName,
+                    req.metricValue,
+                    req.occurredAt
+                )
+            );
+        } finally {
+            ingestionGate.leave();
+        }
         HttpStatus status = res.deduplicated() ? HttpStatus.OK : HttpStatus.CREATED;
         Map<String, Object> body = Map.of(
             "eventId", res.eventId(),
