@@ -1,0 +1,35 @@
+﻿flowchart LR
+  subgraph Devices["Fleet & Simulator"]
+    SIM["Python Device Simulator<br/>(offline buffer + replay)"]
+  end
+
+  subgraph Edge["Hosted Edge"]
+    UI["React + Vite Dashboard<br/>(Vercel)"]
+    API["Spring Boot 3 API<br/>(Render)"]
+  end
+
+  subgraph Core["Ingestion & Rules"]
+    GATE["Ingestion Gate<br/>(max 8 concurrent, 429)"]
+    TX1["Tx 1: Validate + Dedup<br/>(201 / 200 / 400)"]
+    TX2["Tx 2: Rule Engine<br/>(THRESHOLD / EVENT_TYPE)"]
+    OUTBOX_W["Outbox Worker<br/>(exp backoff + Idempotency-Key)"]
+    SWEEP["Sweeps (30s)<br/>(STALE_DEVICE + Reprocessor)"]
+  end
+
+  subgraph Data["TiDB Cloud (MySQL, TLS)"]
+    DB[("ops_platform<br/>events, incidents,<br/>rule_evaluations, outbox_tasks")]
+  end
+
+  WEBHOOK["Webhook / Alert Sink"]
+
+  SIM -->|"POST /api/v1/events<br/>+ X-Request-Id"| GATE
+  GATE --> TX1
+  TX1 <--> DB
+  TX1 --> TX2
+  TX2 <--> DB
+  TX1 -.->|"SSE hint (<=4/s)"| UI
+  UI <-->|"REST + polling fallback"| API
+  API <--> DB
+  OUTBOX_W <--> DB
+  OUTBOX_W -->|"retry 5s..5m"| WEBHOOK
+  SWEEP <--> DB
